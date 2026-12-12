@@ -1,0 +1,193 @@
+From b7bf13317b422643586fb6bef30e067ac83393a0 Mon Sep 17 00:00:00 2001
+From: tanujp99 <tanuj.palaspagar@gmail.com>
+Date: Fri, 11 Dec 2026 20:22:57 -0600
+Subject: [PATCH] Greeter: face alongside password and fingerprint; keep
+ listening while faded
+
+---
+ greeter/pamauthenticators.cpp | 104 ++++++++++++++++++++++++++++++++--
+ greeter/pamauthenticators.h   |   6 ++
+ 2 files changed, 106 insertions(+), 4 deletions(-)
+
+diff --git a/greeter/pamauthenticators.cpp b/greeter/pamauthenticators.cpp
+index 1d6262d..20e0847 100644
+--- a/greeter/pamauthenticators.cpp
++++ b/greeter/pamauthenticators.cpp
+@@ -5,7 +5,10 @@
+     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
+ */
+ 
++#include <QDBusConnection>
++#include <QDateTime>
+ #include <QDebug>
++#include <QFile>
+ #include <QMetaEnum>
+ #include <QTimer>
+ #include <QtConcurrent/QtConcurrentRun>
+@@ -28,6 +31,12 @@ struct PamAuthenticators::Private {
+     std::unique_ptr<PamAuthenticator> m_activeAuthenticator = nullptr;
+     std::unique_ptr<PamAuthenticator> m_fingerprintAuthenticator = nullptr;
+     std::optional<bool> m_fingerprintAvailable;
++    // Dragonfly: face runs alongside password and fingerprint ("implicit"), and implicit
++    // authenticators keep listening while the lock screen UI is faded out.
++    std::unique_ptr<PamAuthenticator> m_faceAuthenticator = nullptr;
++    QTimer m_heartbeat;
++    QDateTime m_faceUntil; // face retries only for a while after lock, wake or activity
++    QDateTime m_faceRetryAfter;
+     AuthenticatorsState state = AuthenticatorsState::Idle;
+     bool graceLocked = false;
+     bool hadPrompt = false;
+@@ -42,6 +51,63 @@ PamAuthenticators::PamAuthenticators(const QString &loginName, QObject *parent)
+ {
+     connect(this, &PamAuthenticators::authenticatorChanged, this, &PamAuthenticators::onAuthenticatorChanged);
+     QMetaObject::invokeMethod(this, &PamAuthenticators::onAuthenticatorChanged, Qt::QueuedConnection);
++
++    armFace();
++    d->m_heartbeat.setInterval(1s);
++    connect(&d->m_heartbeat, &QTimer::timeout, this, &PamAuthenticators::implicitHeartbeat);
++    d->m_heartbeat.start();
++    QDBusConnection::systemBus().connect(u"org.freedesktop.login1"_s,
++                                         u"/org/freedesktop/login1"_s,
++                                         u"org.freedesktop.login1.Manager"_s,
++                                         u"PrepareForSleep"_s,
++                                         this,
++                                         SLOT(onPrepareForSleep(bool)));
++}
++
++bool PamAuthenticators::faceAlongsideEnabled()
++{
++    // Opt-in: kscreenlockerrc [Authenticators] FaceAlongside=true and a kde-face PAM service present.
++    const auto group = KSharedConfig::openConfig(u"kscreenlockerrc"_s)->group(u"Authenticators"_s);
++    if (!group.readEntry("FaceAlongside", false)) {
++        return false;
++    }
++    const QString service = QString(KSCREENLOCKER_PAM_FACE_SERVICE);
++    return QFile::exists(u"/etc/pam.d/"_s + service) || QFile::exists(u"/usr/lib/pam.d/"_s + service);
++}
++
++void PamAuthenticators::armFace()
++{
++    const auto group = KSharedConfig::openConfig(u"kscreenlockerrc"_s)->group(u"Authenticators"_s);
++    const int seconds = group.readEntry("FaceAlongsideSeconds", 120);
++    d->m_faceUntil = QDateTime::currentDateTimeUtc().addSecs(seconds);
++}
++
++void PamAuthenticators::onPrepareForSleep(bool goingToSleep)
++{
++    if (goingToSleep) {
++        if (d->m_faceAuthenticator) {
++            d->m_faceAuthenticator->cancel();
++        }
++        return;
++    }
++    // woke up: look for a face again
++    armFace();
++    d->m_faceRetryAfter = {};
++}
++
++void PamAuthenticators::implicitHeartbeat()
++{
++    if (!d->locked || d->graceLocked) {
++        return;
++    }
++    if (d->m_fingerprintAuthenticator && d->m_fingerprintAuthenticator->isAvailable()) {
++        d->m_fingerprintAuthenticator->tryUnlock();
++    }
++    const auto now = QDateTime::currentDateTimeUtc();
++    if (d->m_faceAuthenticator && d->m_faceAuthenticator->isAvailable() && now < d->m_faceUntil
++        && (!d->m_faceRetryAfter.isValid() || now >= d->m_faceRetryAfter)) {
++        d->m_faceAuthenticator->tryUnlock();
++    }
+ }
+ 
+ PamAuthenticators::~PamAuthenticators() = default;
+@@ -93,6 +159,11 @@ void PamAuthenticators::startAuthenticating()
+         && d->m_fingerprintAuthenticator->isAvailable() /* the implicit fingerprint authenticator has no descriptor in the model */) {
+         d->m_fingerprintAuthenticator->tryUnlock();
+     }
++    armFace(); // the UI calls this on any activity
++    if (d->m_faceAuthenticator && d->m_faceAuthenticator->isAvailable()
++        && (!d->m_faceRetryAfter.isValid() || QDateTime::currentDateTimeUtc() >= d->m_faceRetryAfter)) {
++        d->m_faceAuthenticator->tryUnlock();
++    }
+     setState(AuthenticatorsState::Authenticating);
+ }
+ 
+@@ -102,8 +173,14 @@ void PamAuthenticators::stopAuthenticating()
+     if (d->m_activeAuthenticator) {
+         d->m_activeAuthenticator->cancel();
+     }
+-    if (d->m_fingerprintAuthenticator) {
+-        d->m_fingerprintAuthenticator->cancel();
++    // Dragonfly: while still locked, fingerprint and face keep listening even when the UI fades out.
++    if (!d->locked) {
++        if (d->m_fingerprintAuthenticator) {
++            d->m_fingerprintAuthenticator->cancel();
++        }
++        if (d->m_faceAuthenticator) {
++            d->m_faceAuthenticator->cancel();
++        }
+     }
+     setState(AuthenticatorsState::Idle);
+ }
+@@ -188,6 +265,24 @@ void PamAuthenticators::onAuthenticatorChanged()
+         });
+     }
+ 
++    if (m_authenticator == Authenticator::Face && d->m_faceAuthenticator) {
++        d->m_faceAuthenticator->disconnect(this);
++        d->m_faceAuthenticator->cancel();
++        d->m_faceAuthenticator.reset();
++    } else if (m_authenticator != Authenticator::Face && !d->m_faceAuthenticator && faceAlongsideEnabled()) {
++        d->m_faceAuthenticator = std::make_unique<PamAuthenticator>(QString(KSCREENLOCKER_PAM_FACE_SERVICE), m_loginName, PamAuthenticator::Face);
++        connect(d->m_faceAuthenticator.get(), &PamAuthenticator::succeeded, this, [this] {
++            qCDebug(KSCREENLOCKER_GREET) << "PamAuthenticators: Success from implicit face authenticator";
++            d->locked = false;
++            Q_EMIT succeeded();
++        });
++        connect(d->m_faceAuthenticator.get(), &PamAuthenticator::failed, this, [this] {
++            // no face seen: wait a moment before the camera tries again
++            d->m_faceRetryAfter = QDateTime::currentDateTimeUtc().addSecs(2);
++        });
++        connect(d->m_faceAuthenticator.get(), &PamAuthenticator::availableChanged, this, &PamAuthenticators::authenticatorTypesChanged);
++    }
++
+     d->m_activeAuthenticator = [this] {
+         Q_ASSERT_X(!m_loginName.isEmpty(), Q_FUNC_INFO, "login name must be set before constructing authenticators");
+         auto make_unique = [this](const QString &service, PamAuthenticator::NoninteractiveAuthenticatorType type) {
+@@ -326,10 +421,11 @@ void PamAuthenticators::cancel()
+ 
+ PamAuthenticator::NoninteractiveAuthenticatorTypes PamAuthenticators::authenticatorTypes() const
+ {
++    PamAuthenticator::NoninteractiveAuthenticatorTypes types = PamAuthenticator::NoninteractiveAuthenticatorType::None;
+     if (d->m_fingerprintAvailable.has_value() && d->m_fingerprintAvailable.value()) {
+-        return PamAuthenticator::NoninteractiveAuthenticatorType::Fingerprint;
++        types |= PamAuthenticator::NoninteractiveAuthenticatorType::Fingerprint;
+     }
+-    return PamAuthenticator::NoninteractiveAuthenticatorType::None;
++    return types;
+ }
+ 
+ void PamAuthenticators::setGraceLocked(bool b)
+diff --git a/greeter/pamauthenticators.h b/greeter/pamauthenticators.h
+index a12105d..acc1387 100644
+--- a/greeter/pamauthenticators.h
++++ b/greeter/pamauthenticators.h
+@@ -107,8 +107,14 @@ public:
+     Q_SIGNAL void hadPromptChanged();
+     Q_SIGNAL void authenticatorChanged();
+ 
++private Q_SLOTS:
++    void onPrepareForSleep(bool goingToSleep);
++
+ private:
+     void onAuthenticatorChanged();
++    static bool faceAlongsideEnabled();
++    void armFace();
++    void implicitHeartbeat();
+     Authenticator loadAuthenticatorType();
+     void saveAuthenticatorType(Authenticator authenticator);
+ 
+-- 
+2.56.1
+
