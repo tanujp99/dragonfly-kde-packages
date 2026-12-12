@@ -2,7 +2,7 @@ name: build
 on:
   schedule: [{cron: "17 */6 * * *"}]   # every 6 hours
   workflow_dispatch: {inputs: {force: {description: "Rebuild even if unchanged", type: boolean, default: false}}}
-  push: {branches: [main]}
+  push: {branches: [master]}
 permissions: {contents: write}
 concurrency: {group: build, cancel-in-progress: false}
 jobs:
