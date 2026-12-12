@@ -24,7 +24,7 @@ jobs:
         run: |
           useradd -m builder; echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
           chown -R builder .; git config --global --add safe.directory '*'
-          git clone -q --depth 1 https://github.com/tanujp99/dragonfly-kde.git /tmp/dragonfly-kde && chown -R builder /tmp/dragonfly-kde
+          git clone -q https://github.com/tanujp99/dragonfly-kde.git /tmp/dragonfly-kde && chown -R builder /tmp/dragonfly-kde
           sudo -u builder env BUILD_NUMBER=${{ github.run_number }} DRAGONFLY_SRC=/tmp/dragonfly-kde bash -c 'git config --global --add safe.directory "*"; ./arch/kscreenlocker-dragonfly/build.sh && ./arch/dragonfly-kde/build.sh'
       - name: Sign and publish
         if: steps.check.outputs.build == 'yes'
