@@ -8,7 +8,7 @@ Arch Linux today; other distributions can be added as folders beside `arch/`.
 | Package | What it is |
 |---|---|
 | `dragonfly-kde` | Dragonfly: window decoration, app style, Plasma style, icons, colours, global theme, launcher, desktop switcher |
-| `kscreenlocker-dragonfly` | **Optional.** KDE's lock screen with face, fingerprint and password at once. Replaces `kscreenlocker`. See [lockscreen/](https://github.com/tanujp99/dragonfly-kde/tree/main/lockscreen). |
+| `kscreenlocker-dragonfly` | **Optional.** KDE's lock screen with face, fingerprint and password at once. Replaces `kscreenlocker`. See [lockscreen/](https://github.com/tanujp99/dragonfly-kde/tree/master/lockscreen). |
 
 Every 6 hours a GitHub Action checks the versions Arch ships of the KDE parts these follow (kscreenlocker, kwin,
 kdecoration, libplasma, plasma-workspace) and the latest dragonfly-kde commit. When anything changed it rebuilds,
