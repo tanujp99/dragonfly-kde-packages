@@ -1,0 +1,48 @@
+# Maintainer: tanujp99 <tanuj.palaspagar@gmail.com>
+# Dragonfly for KDE Plasma. Source: https://github.com/tanujp99/dragonfly-kde
+# Built with DRAGONFLY_SRC pointing at a dragonfly-kde checkout (see build.sh).
+pkgname=dragonfly-kde
+pkgver=1.0
+pkgrel=1
+pkgdesc="Dragonfly for KDE Plasma: window decoration, widget style, Plasma style, icons, colours and global theme"
+arch=(x86_64)
+url="https://github.com/tanujp99/dragonfly-kde"
+license=(GPL-2.0-or-later LGPL-2.1-or-later)
+depends=(kwin plasma-workspace kdecoration kcmutils kcolorscheme kconfig kconfigwidgets kcoreaddons
+         kguiaddons ki18n kiconthemes kwindowsystem frameworkintegration qt6-base qt6-declarative
+         kservice libplasma plasma-activities nordzy-icon-theme-git)
+makedepends=(cmake extra-cmake-modules vulkan-headers git)
+optdepends=('kscreenlocker-dragonfly: lock screen with face, fingerprint and password at once'
+            'howdy: face unlock' 'fprintd: fingerprint unlock')
+provides=(dragonfly-decoration plasma6-applets-kara)
+conflicts=(dragonfly-decoration plasma6-applets-kara)
+replaces=(dragonfly-decoration)
+
+_src="${DRAGONFLY_SRC:?set DRAGONFLY_SRC to a dragonfly-kde checkout}"
+
+pkgver() {
+  cd "$_src"
+  printf "1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cmake -S "$_src/decoration" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF -Wno-dev
+  cmake --build build
+  cmake -S "$_src/kara" -B build-kara -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -Wno-dev
+  cmake --build build-kara
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  DESTDIR="$pkgdir" cmake --install build-kara
+  local s=/usr/share
+  install -d "$pkgdir$s"/{icons,color-schemes,plasma/desktoptheme,plasma/look-and-feel,plasma/plasmoids,applications}
+  cp -a "$_src/icons/Dragonfly" "$pkgdir$s/icons/"
+  cp -a "$_src/plasma-style/dragonfly" "$pkgdir$s/plasma/desktoptheme/"
+  cp -a "$_src/look-and-feel/org.carmine.dragonfly.desktop" "$pkgdir$s/plasma/look-and-feel/"
+  cp -a "$_src/launcher/package" "$pkgdir$s/plasma/plasmoids/org.carmine.dragonfly.launcher"
+  install -m644 "$_src/color-schemes/Dragonfly.colors" "$pkgdir$s/color-schemes/"
+  install -Dm755 -t "$pkgdir/usr/bin" "$_src"/bin/dragonfly-desktop "$_src"/bin/dragonfly-icons-refresh
+  install -m644 -t "$pkgdir$s/applications" "$_src"/bin/dragonfly-desktop-{add,remove}.desktop
+  install -Dm644 "$_src/LICENSE" "$pkgdir$s/licenses/$pkgname/LICENSE"
+}

@@ -11,12 +11,12 @@ jobs:
     container: archlinux:base-devel
     env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
     steps:
-      - run: pacman -Syu --noconfirm git github-cli python
+      - run: pacman -Syu --noconfirm git github-cli python cmake extra-cmake-modules
       - uses: actions/checkout@v4
       - name: Anything new upstream?
         id: check
         run: |
-          scripts/arch-version.sh > upstream.txt; cat upstream.txt
+          arch/upstream-versions.sh > upstream.txt; cat upstream.txt
           gh release download repo -p versions.txt -O published.txt 2>/dev/null || touch published.txt
           if [ "${{ github.event_name }}" = push ] || [ "${{ inputs.force }}" = true ] || ! cmp -s upstream.txt published.txt; then echo build=yes >> $GITHUB_OUTPUT; else echo "up to date"; fi
       - name: Build as unprivileged user
@@ -24,7 +24,8 @@ jobs:
         run: |
           useradd -m builder; echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
           chown -R builder .; git config --global --add safe.directory '*'
-          sudo -u builder bash -c 'git config --global --add safe.directory "*"; ./kscreenlocker-dragonfly/build.sh'
+          git clone -q --depth 1 https://github.com/tanujp99/dragonfly-kde.git /tmp/dragonfly-kde && chown -R builder /tmp/dragonfly-kde
+          sudo -u builder env BUILD_NUMBER=${{ github.run_number }} DRAGONFLY_SRC=/tmp/dragonfly-kde bash -c 'git config --global --add safe.directory "*"; ./arch/kscreenlocker-dragonfly/build.sh && ./arch/dragonfly-kde/build.sh'
       - name: Sign and publish
         if: steps.check.outputs.build == 'yes'
         env: {GPG_KEY: "${{ secrets.DRAGONFLY_GPG_KEY }}"}
@@ -33,11 +34,11 @@ jobs:
           KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')
           cd out
           for f in *.pkg.tar.zst; do gpg --batch --yes --detach-sign --no-armor -u "$KEY" "$f"; done
-          repo-add --sign --key "$KEY" dragonfly.db.tar.gz *.pkg.tar.zst
-          for f in dragonfly.db dragonfly.files dragonfly.db.sig dragonfly.files.sig; do [ -L "$f" ] && cp --remove-destination "$(readlink "$f")" "$f"; done
+          repo-add --sign --key "$KEY" dragonfly-kde.db.tar.gz *.pkg.tar.zst
+          for f in dragonfly-kde.db dragonfly-kde.files dragonfly-kde.db.sig dragonfly-kde.files.sig; do [ -L "$f" ] && cp --remove-destination "$(readlink "$f")" "$f"; done
           cp ../upstream.txt versions.txt
-          gpg --armor --export "$KEY" > dragonfly-packages.asc
-          gh release view repo >/dev/null 2>&1 || gh release create repo --title "Dragonfly pacman repository" --notes "Add to /etc/pacman.conf: [dragonfly] Server = https://github.com/${GH_REPO}/releases/download/repo"
+          gpg --armor --export "$KEY" > dragonfly-kde.asc
+          gh release view repo >/dev/null 2>&1 || gh release create repo --title "Dragonfly pacman repository" --notes "Add to /etc/pacman.conf: [dragonfly-kde] Server = https://github.com/${GH_REPO}/releases/download/repo"
           # drop old packages, then upload the new set
-          gh release view repo --json assets -q '.assets[].name' | grep '\.pkg\.tar\.zst' | while read a; do [ -f "$a" ] || gh release delete-asset repo "$a" -y; done
-          gh release upload repo --clobber *.pkg.tar.zst *.pkg.tar.zst.sig dragonfly.db dragonfly.db.sig dragonfly.files dragonfly.files.sig dragonfly.db.tar.gz dragonfly.db.tar.gz.sig dragonfly.files.tar.gz dragonfly.files.tar.gz.sig versions.txt dragonfly-packages.asc
+          gh release view repo --json assets -q '.assets[].name' | grep -E '\.pkg\.tar\.zst|^dragonfly\.(db|files)' | while read a; do [ -f "$a" ] || gh release delete-asset repo "$a" -y; done
+          gh release upload repo --clobber *.pkg.tar.zst *.pkg.tar.zst.sig dragonfly-kde.db dragonfly-kde.db.sig dragonfly-kde.files dragonfly-kde.files.sig dragonfly-kde.db.tar.gz dragonfly-kde.db.tar.gz.sig dragonfly-kde.files.tar.gz dragonfly-kde.files.tar.gz.sig versions.txt dragonfly-kde.asc
